@@ -1,0 +1,173 @@
+{
+  "name": "AI Lead Enrichment & Approval Pipeline",
+  "nodes": [
+    {
+      "name": "New Lead (Webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": { "httpMethod": "POST", "path": "lead" }
+    },
+    {
+      "name": "Enrichment API",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.COMPANY_ENRICHMENT_API_URL }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "={{ $env.COMPANY_ENRICHMENT_API_KEY }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.COMPANY_ENRICHMENT_API_KEY }}"
+            }
+          ]
+        },
+        "options": { "error": { "continueOnFail": false } }
+      }
+    },
+    {
+      "name": "Merge & Clean (Python)",
+      "type": "n8n-nodes-base.python",
+      "parameters": {
+        "pythonCode": "={{$workflow.externalFiles['scripts/merge_enrich_data.py']}}"
+      }
+    },
+    {
+      "name": "OpenAI Score & Draft",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "parameters": {
+        "model": "gpt-4-turbo",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a lead scoring assistant. Score the lead as high/medium/low and draft a brief personalized outreach email."
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.merged_lead }}"
+            }
+          ]
+        },
+        "options": { "temperature": 0.7 }
+      }
+    },
+    {
+      "name": "Build Slack Approval Msg",
+      "type": "n8n-nodes-base.python",
+      "parameters": {
+        "pythonCode": "={{$workflow.externalFiles['scripts/build_slack_approval.py']}}"
+      }
+    },
+    {
+      "name": "Send for Approval",
+      "type": "n8n-nodes-base.slack",
+      "parameters": {
+        "authentication": "oAuth2",
+        "channel": "={{ $env.SLACK_APPROVAL_CHANNEL }}",
+        "blocks": "={{ $json.blocks }}"
+      }
+    },
+    {
+      "name": "Approval Action Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": { "httpMethod": "POST", "path": "slack-interactive" }
+    },
+    {
+      "name": "Verify Slack Signature",
+      "type": "n8n-nodes-base.function",
+      "parameters": {
+        "code": "const crypto = require('crypto'); const signature = $input.headers['x-slack-signature']; const timestamp = $input.headers['x-slack-request-timestamp']; const secret = process.env.SLACK_SIGNING_SECRET; const sigBase = 'v0:' + timestamp + ':' + $input.body.rawBody; const expected = 'v0=' + crypto.createHmac('sha256', secret).update(sigBase).digest('hex'); if (signature !== expected) { throw new Error('Invalid Slack signature'); } return $input;"
+      }
+    },
+    {
+      "name": "Approved?",
+      "type": "n8n-nodes-base.switch",
+      "parameters": {
+        "dataProperty": "approval_status",
+        "rules": [
+          { "value": "approved", "output": 0 },
+          { "value": "rejected", "output": 1 }
+        ]
+      }
+    },
+    {
+      "name": "Google Sheets Append",
+      "type": "n8n-nodes-base.googleSheets",
+      "parameters": {
+        "operation": "append",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}"
+      }
+    },
+    {
+      "name": "CRM Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": { "url": "={{ $env.CRM_WEBHOOK_URL }}", "method": "POST" }
+    },
+    {
+      "name": "Notify Sales",
+      "type": "n8n-nodes-base.slack",
+      "parameters": {
+        "channel": "#sales",
+        "text": "Lead approved and added to CRM."
+      }
+    },
+    {
+      "name": "Log Rejection",
+      "type": "n8n-nodes-base.function",
+      "parameters": {
+        "code": "console.log('Lead rejected:', JSON.stringify($input.json)); return [{json: {status: 'rejected', lead: $input.json}}];"
+      }
+    },
+    {
+      "name": "Notify Requester",
+      "type": "n8n-nodes-base.slack",
+      "parameters": {
+        "channel": "={{ $json.requester_id }}",
+        "text": "Your lead was rejected."
+      }
+    },
+    {
+      "name": "Daily Cron",
+      "type": "n8n-nodes-base.cron",
+      "parameters": { "triggerTimes": { "hour": 9, "minute": 0 } }
+    },
+    {
+      "name": "Read Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "parameters": { "operation": "read", "sheetId": "={{ $env.GOOGLE_SHEET_ID }}" }
+    },
+    {
+      "name": "Build Daily Report",
+      "type": "n8n-nodes-base.python",
+      "parameters": {
+        "pythonCode": "={{$workflow.externalFiles['scripts/daily_lead_report.py']}}"
+      }
+    },
+    {
+      "name": "Send Report",
+      "type": "n8n-nodes-base.emailSend",
+      "parameters": { "to": "={{ $env.REPORT_RECIPIENT_EMAIL }}" }
+    }
+  ],
+  "connections": {
+    "New Lead (Webhook)": { "main": [["Enrichment API"]] },
+    "Enrichment API": { "main": [["Merge & Clean (Python)"]] },
+    "Merge & Clean (Python)": { "main": [["OpenAI Score & Draft"]] },
+    "OpenAI Score & Draft": { "main": [["Build Slack Approval Msg"]] },
+    "Build Slack Approval Msg": { "main": [["Send for Approval"]] },
+    "Send for Approval": { "main": [["Approval Action Webhook"]] },
+    "Approval Action Webhook": { "main": [["Verify Slack Signature"]] },
+    "Verify Slack Signature": { "main": [["Approved?"]] },
+    "Approved?": {
+      "main": [["Google Sheets Append"], ["Log Rejection"]]
+    },
+    "Google Sheets Append": { "main": [["CRM Webhook"]] },
+    "CRM Webhook": { "main": [["Notify Sales"]] },
+    "Log Rejection": { "main": [["Notify Requester"]] },
+    "Daily Cron": { "main": [["Read Sheet"]] },
+    "Read Sheet": { "main": [["Build Daily Report"]] },
+    "Build Daily Report": { "main": [["Send Report"]] }
+  }
+}

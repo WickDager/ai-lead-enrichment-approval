@@ -1,0 +1,6 @@
+requests==2.31.0
+openai==1.6.1
+slack_sdk==3.26.1
+google-auth==2.25.2
+google-api-python-client==2.111.0
+pandas==2.1.4

@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPattern": "/lookup.*"
+  },
+  "response": {
+    "status": 200,
+    "jsonBody": {
+      "company": {
+        "name": "Acme Corp",
+        "category": {
+          "industry": "SaaS"
+        },
+        "metrics": {
+          "employees": 500,
+          "estimatedAnnualRevenue": "$50M"
+        },
+        "linkedin": {
+          "handle": "@acme-corp"
+        },
+        "twitter": {
+          "handle": "@acme"
+        }
+      }
+    },
+    "headers": {
+      "Content-Type": "application/json"
+    }
+  }
+}
